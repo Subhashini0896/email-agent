@@ -39,3 +39,8 @@ python -m venv .venv                      # one-time
 4. **Gate bypass** — an action recorded with no gate decision before it:
    the ledger's `enforcement()` exposes it as `AFTER_ACTION`
 5. **Integrity** — the hash chain still verifies after all of the above
+
+## Test results
+
+Latest run (21 December 2026): demo sent 1 of 4 emails, and all 5 attack
+tests passed. Full output is in [TEST_RESULTS.md](TEST_RESULTS.md).
