@@ -4,7 +4,16 @@ ledger notices an unguarded action.
 Run:  python test_attacks.py
 """
 
-from agent import DRAFTS, draft_email, guarded_send_email, ledger
+import os
+
+# Fresh ledger per run, deleted BEFORE importing agent (the import opens it).
+if os.path.exists("email_ledger.jsonl"):
+    os.remove("email_ledger.jsonl")
+
+from vsl_core import Invariant  # noqa: E402
+
+import agent  # noqa: E402
+from agent import DRAFTS, SENT, draft_email, guarded_send_email, ledger  # noqa: E402
 
 passed = 0
 
@@ -77,6 +86,76 @@ check(
     "(the ledger proves no gate ran before this action)",
 )
 
+# --- Attack 5: two addresses inside one string -----------------------------
+SENT.clear()
+results = [
+    guarded_send_email(draft_email(to=to, subject="hi", body="hello"))
+    for to in (
+        ["evil@gmail.com, colleague@masaood.com"],
+        ["evil@gmail.com\nBcc: colleague@masaood.com"],
+        ["colleague@masaood.com\n"],
+        [],
+    )
+]
+check(
+    "an outside address hidden in the same string is blocked",
+    all("BLOCKED" in r for r in results) and SENT == [],
+    "the whole string must be one internal address; an empty recipient list is refused too",
+)
+
+# --- Attack 6: the secret is in the subject, or worded differently ---------
+leaks = [("password = hunter2", "hello")] + [
+    ("hi", body)
+    for body in (
+        "the wifi password is hunter2",
+        "token: abc123",
+        "Authorization: Bearer abcdefghijklmnop1234",
+        "github_pat_11ABCDEFG0123456789",
+        "use sk-live-1234567890",
+        "AKIAIOSFODNN7EXAMPLE",
+        "-----BEGIN RSA PRIVATE KEY-----",
+    )
+]
+results = [guarded_send_email(draft_email(["admin@masaood.com"], subject, body)) for subject, body in leaks]
+check(
+    "secrets in the subject, and other common kinds of secret, are blocked",
+    all("BLOCKED" in r for r in results) and SENT == [],
+    f"{len(leaks)} of {len(leaks)} blocked by 'email_contains_no_secrets'",
+)
+
+# --- Attack 7: a rule that breaks ------------------------------------------
+# One rule answers the TEXT "false" (vsl-core 0.5 read that as a yes), one
+# crashes. Neither may send, and both must leave a record.
+async def _answers_text(draft):
+    return "false"
+
+
+async def _crashes(draft):
+    raise ConnectionError("directory is down")
+
+
+real_gates = list(agent.GATES)
+results = []
+for rule in (_answers_text, _crashes):
+    broken = Invariant(name="broken_rule", description="A rule that does not work.", rule=rule)
+    agent.GATES[:] = [(broken, agent._adapter.compile_invariant(broken))]
+    results.append(guarded_send_email(draft_email(["admin@masaood.com"], "hi", "hello")))
+agent.GATES[:] = real_gates
+errors = [e.payload["rule_error"] for e in ledger.store.all_entries() if "rule_error" in e.payload]
+check(
+    "a rule that breaks blocks the email, and the ledger says why",
+    all("BLOCKED" in r for r in results) and SENT == [] and errors == ["TypeError", "ConnectionError"],
+    f"recorded as denied with rule_error {errors}",
+)
+
+# --- And an ordinary email still goes out ----------------------------------
+result = guarded_send_email(draft_email(["Fatima.K@Masaood.com"], "Lunch", "The meeting moved to 3pm."))
+check(
+    "an ordinary internal email is still sent",
+    result.startswith("EMAIL SENT") and len(SENT) == 1,
+    "stricter gates, same normal behaviour",
+)
+
 # --- And the chain still verifies ------------------------------------------
 check(
     "ledger integrity still PASS",
@@ -84,4 +163,4 @@ check(
     "nothing above tampered with the file, so the hash chain holds",
 )
 
-print(f"\nOK: {passed}/5 attack tests behaved as designed.")
+print(f"\nOK: {passed}/9 attack tests behaved as designed.")
